@@ -25,7 +25,7 @@ The Web Viewer binds to 127.0.0.1 unless --web-host is set.
 Commands: ping, test/t [phrase], path/decode/route, prefix, stats, multitest/mt, trace/tracer, probe.
 Send commands by direct message or add --channel INDEX to also reply there.
 Public and #test never receive automatic replies.
-Admin DMs: schedule, advert, hb, channelpause/channelresume, reload, announcements, repeater.";
+Admin DMs: schedule, advert, hb, channelpause/channelresume, reload, announcements, repeater, reset path.";
 const RECONNECT_DELAY: Duration = Duration::from_secs(2);
 
 struct Options {
@@ -456,6 +456,28 @@ impl<T: Read + Write> Radio<T> {
         }
         debug!("Admin command {keyword} authorized");
         let reply = match (keyword, argument) {
+            ("reset", argument) if argument.eq_ignore_ascii_case("path") => {
+                // Authorization above resolves the sender's prefix to exactly one full key.
+                // Reset only the return route to that sender, never another contact.
+                let mut command = vec![0x0d];
+                command.extend_from_slice(&matches[0]);
+                let response = self.command(&command, &[0])?;
+                if response[0] == protocol::ERROR {
+                    warn!("Companion rejected path reset (code {:?})", response.get(1));
+                    "Radio rejected path reset".into()
+                } else {
+                    debug!(
+                        "Reset return path to admin {}",
+                        diagnostics::hex(&matches[0])
+                    );
+                    // Refresh the persisted contact snapshot so it does not retain the old route.
+                    if self.read_contacts()?.is_none() {
+                        warn!("Path reset succeeded but contact snapshot refresh failed");
+                    }
+                    "Return path reset | this reply uses route discovery".into()
+                }
+            }
+            ("reset", _) => "Usage: reset path (resets the bot's route to you)".into(),
             ("channelpause", "") => {
                 automation.channels_paused = true;
                 if self
@@ -878,6 +900,7 @@ fn is_admin_command(keyword: &str) -> bool {
             | "repeater"
             | "repeaters"
             | "rp"
+            | "reset"
     )
 }
 
@@ -1522,6 +1545,82 @@ mod tests {
         let mut radio = Radio::new(client);
         radio.send_heartbeat(&key, 1, time).unwrap();
         radio.send_heartbeat(&key, 2, time).unwrap();
+        companion.join().unwrap();
+    }
+
+    #[test]
+    fn reset_path_is_admin_only_and_resets_only_the_unique_sender() {
+        let key = [0x12; 32];
+        let prefix = [0x12; 6];
+        let mut collision = key;
+        collision[31] = 0x34;
+        let config = tempfile::NamedTempFile::new().unwrap();
+        std::fs::write(
+            config.path(),
+            serde_json::json!({"admin_pubkeys":[diagnostics::hex(&key)]}).to_string(),
+        )
+        .unwrap();
+        let mut automation = Automation::new(Some(config.path().to_owned())).unwrap();
+        let (client, mut device) = UnixStream::pair().unwrap();
+        client
+            .set_read_timeout(Some(Duration::from_millis(20)))
+            .unwrap();
+        device
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        let companion = thread::spawn(move || {
+            // Colliding key prefixes must not reach RESET_PATH.
+            contacts(&mut device, &[key, collision]);
+            // An unsupported reset argument returns usage without resetting anything.
+            contacts(&mut device, &[key]);
+            // Success: full sender key, radio acceptance, then contact snapshot refresh.
+            contacts(&mut device, &[key]);
+            let mut expected = vec![0x0d];
+            expected.extend_from_slice(&key);
+            assert_eq!(command(&mut device), expected);
+            respond(&mut device, &[0]);
+            contacts(&mut device, &[key]);
+            // Radio rejection must not be reported as success.
+            contacts(&mut device, &[key]);
+            assert_eq!(command(&mut device), expected);
+            respond(&mut device, &[1, 2]);
+        });
+        let mut radio = Radio::new(client);
+        let incoming = dm(&prefix, b"reset path");
+        let message = protocol::message(&incoming).unwrap();
+        assert!(radio
+            .handle_admin(&message, "reset", "path", &mut automation)
+            .unwrap()
+            .is_none());
+        assert!(radio
+            .handle_admin(&message, "reset", "all", &mut automation)
+            .unwrap()
+            .unwrap()
+            .starts_with("Usage:"));
+        assert!(radio
+            .handle_admin(&message, "reset", "PATH", &mut automation)
+            .unwrap()
+            .unwrap()
+            .starts_with("Return path reset"));
+        assert_eq!(
+            radio
+                .handle_admin(&message, "reset", "path", &mut automation)
+                .unwrap()
+                .unwrap(),
+            "Radio rejected path reset"
+        );
+        let unknown = dm(&[0x99; 6], b"reset path");
+        assert!(radio
+            .handle_admin(
+                &protocol::message(&unknown).unwrap(),
+                "reset",
+                "path",
+                &mut automation
+            )
+            .unwrap()
+            .is_none());
+        let channel = channel_message(3, b"Node: reset path");
+        assert!(parse_command(&protocol::message(&channel).unwrap(), Some(3)).is_none());
         companion.join().unwrap();
     }
 

@@ -512,3 +512,17 @@ on Heron; the separate DM verification endpoint remains unchanged.
 
 The production registration/email/experiment linkage must still be verified
 against a real experiment. No production test is performed automatically.
+
+### Reset the bot's return path
+
+Send `reset path` as a plain DM from a node whose full public key is listed in
+`admin_pubkeys`. The bot clears its saved route **back to that sender** using the
+companion's RESET_PATH command, refreshes its saved contact snapshot, then sends
+`Return path reset | this reply uses route discovery`. This is useful when the
+bot receives commands but replies follow an outdated route. The reset is local
+to the bot's radio; it does not change the sender's radio settings or other contacts.
+
+The command rejects ambiguous sender key prefixes and is unavailable on public
+channels or to non-admin senders. It does not reset the device or delete contacts.
+Radio acceptance of the reset does not guarantee delivery of the confirmation.
+After receiving it, send `t return-check` to test normal replies again.
