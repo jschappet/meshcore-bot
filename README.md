@@ -526,3 +526,20 @@ The command rejects ambiguous sender key prefixes and is unavailable on public
 channels or to non-admin senders. It does not reset the device or delete contacts.
 Radio acceptance of the reset does not guarantee delivery of the confirmation.
 After receiving it, send `t return-check` to test normal replies again.
+
+### Direct repeater reception
+
+The dashboard and repeater map offer All, Heard directly, Heard via repeaters,
+and Unknown / no recent evidence filters, using a rolling 24-hour window.
+A direct observation requires a signature-verified flood advertisement with zero
+relay hops; a routed packet labelled “direct” is not proof of a radio neighbor.
+Relayed means a relayed advert was heard recently without recent direct evidence.
+Saved contacts alone remain unknown. No probing or extra mesh traffic is needed.
+
+Last heard locally and last heard directly use the bot's reception clock, not the
+advertiser's timestamp. Direct RSSI/SNR describes that direct sample, even if it
+is now old; it does not describe a relayed sender's signal. Direct and relayed
+observations are retained separately, survive contact refreshes, and persist
+across restarts when `--contacts-file` is enabled. Existing contact files load
+without migration; new reception evidence accumulates as adverts arrive.
+These observations establish reception, not guaranteed two-way reachability.

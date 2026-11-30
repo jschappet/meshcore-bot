@@ -70,10 +70,7 @@ impl Contacts {
             .iter_mut()
             .find(|old| old.public_key == repeater.public_key)
         {
-            if old.advertised_at > repeater.advertised_at || *old == repeater {
-                return false;
-            }
-            *old = repeater;
+            return old.merge(repeater);
         } else {
             self.data.repeaters.push(repeater);
         }
@@ -119,11 +116,29 @@ mod tests {
         frame[100..104].copy_from_slice(b"Hill");
         let mut store = Contacts::open(&path).unwrap();
         store.sync(&[frame.clone()]).unwrap();
+        let mut observed = Repeater::parse(&frame).unwrap();
+        observed.last_heard_at = Some(100);
+        observed.direct_reception = Some(crate::diagnostics::AdvertReception {
+            received_at: 100,
+            rssi_dbm: -90,
+            snr_quarters: 47,
+            hops: 0,
+        });
+        store.observe(observed).unwrap();
+        store.sync(&[frame.clone()]).unwrap();
         assert!(Contacts::open(&path).is_err());
         drop(store);
         let store = Contacts::open(&path).unwrap();
         assert_eq!(store.radio_contacts(), &[frame]);
         assert_eq!(store.repeaters().len(), 1);
+        assert_eq!(
+            store.repeaters()[0]
+                .direct_reception
+                .as_ref()
+                .unwrap()
+                .received_at,
+            100
+        );
         drop(store);
         fs::write(&path, b"broken").unwrap();
         assert!(Contacts::open(&path).is_err());

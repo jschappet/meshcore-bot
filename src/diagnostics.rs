@@ -327,12 +327,27 @@ impl Stats {
     }
 }
 
+#[derive(Clone, PartialEq, Eq, serde::Deserialize, serde::Serialize, Debug)]
+
+pub struct AdvertReception {
+    pub received_at: u64,
+    pub rssi_dbm: i8,
+    pub snr_quarters: i8,
+    pub hops: u8,
+}
+
 #[derive(Clone, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
 pub struct Repeater {
     pub(crate) public_key: [u8; 32],
     prefix: u8,
     name: String,
     pub(crate) advertised_at: u32,
+    #[serde(default)]
+    pub last_heard_at: Option<u64>,
+    #[serde(default)]
+    pub direct_reception: Option<AdvertReception>,
+    #[serde(default)]
+    pub relayed_reception: Option<AdvertReception>,
     location: Option<(i32, i32)>,
 }
 
@@ -348,6 +363,9 @@ impl Repeater {
             name: String::from_utf8_lossy(name).trim().to_owned(),
             advertised_at: u32::from_le_bytes(frame.get(132..136)?.try_into().ok()?),
             location: coordinates(frame),
+            last_heard_at: None,
+            direct_reception: None,
+            relayed_reception: None,
         })
     }
 
@@ -397,13 +415,54 @@ impl Repeater {
         } else {
             String::new()
         };
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs();
+        let flooded = matches!(header & 3, 0 | 1);
+        let reception = AdvertReception {
+            received_at: now,
+            rssi_dbm: frame[2] as i8,
+            snr_quarters: frame[1] as i8,
+            hops: length & 63,
+        };
         Some(Self {
+            last_heard_at: Some(now),
+            direct_reception: (flooded && reception.hops == 0).then_some(reception.clone()),
+            relayed_reception: (flooded && reception.hops > 0).then_some(reception),
             public_key: key,
             prefix: key[0],
             name,
             advertised_at: u32::from_le_bytes(advert[32..36].try_into().ok()?),
             location,
         })
+    }
+
+    pub(crate) fn merge(&mut self, newer: Self) -> bool {
+        let previous = self.clone();
+        let last_heard_at = self.last_heard_at.max(newer.last_heard_at);
+        let latest = |a: Option<AdvertReception>, b: Option<AdvertReception>| {
+            if b.as_ref().map(|r| r.received_at) >= a.as_ref().map(|r| r.received_at) {
+                b
+            } else {
+                a
+            }
+        };
+        let direct = latest(
+            self.direct_reception.clone(),
+            newer.direct_reception.clone(),
+        );
+        let relayed = latest(
+            self.relayed_reception.clone(),
+            newer.relayed_reception.clone(),
+        );
+        if newer.advertised_at >= self.advertised_at {
+            *self = newer;
+        }
+        self.last_heard_at = last_heard_at;
+        self.direct_reception = direct;
+        self.relayed_reception = relayed;
+        *self != previous
     }
 
     fn age(&self, now: u64) -> Option<u64> {
@@ -548,10 +607,7 @@ impl RepeaterStats {
             .iter_mut()
             .find(|old| old.public_key == repeater.public_key)
         {
-            if existing.advertised_at > repeater.advertised_at {
-                return;
-            }
-            *existing = repeater;
+            existing.merge(repeater);
         } else {
             if repeaters.len() >= 4096 {
                 return;
@@ -638,6 +694,9 @@ mod repeater_tests {
             name: "Hill".into(),
             advertised_at: age.map_or(0, |age| now - age),
             location: Some((0, 1)),
+            last_heard_at: None,
+            direct_reception: None,
+            relayed_reception: None,
         };
         let stats = RepeaterStats::from_contacts(&[
             make(1, Some(10)),
@@ -651,5 +710,74 @@ mod repeater_tests {
         assert_eq!(stats.stale, 1);
         assert_eq!(stats.unknown_last_heard, 1);
         assert_eq!(stats.colliding_prefixes, 1);
+    }
+}
+
+#[cfg(test)]
+mod reception_tests {
+    use super::*;
+    use ring::signature::{Ed25519KeyPair, KeyPair};
+    fn advert(key: &Ed25519KeyPair, route: u8, encoded: u8) -> Vec<u8> {
+        let mut signed = key.public_key().as_ref().to_vec();
+        signed.extend_from_slice(&123u32.to_le_bytes());
+        signed.extend_from_slice(&[0x82]);
+        signed.extend_from_slice(b"Hill");
+        let mut frame = vec![0x88, 47, (-90i8) as u8, (4 << 2) | route];
+        if matches!(route, 0 | 3) {
+            frame.extend_from_slice(&[0; 4]);
+        }
+        frame.push(encoded);
+        frame.resize(
+            frame.len() + usize::from(encoded & 63) * usize::from((encoded >> 6) + 1),
+            0x42,
+        );
+        frame.extend_from_slice(&signed[..36]);
+        frame.extend_from_slice(key.sign(&signed).as_ref());
+        frame.extend_from_slice(&signed[36..]);
+        frame
+    }
+    #[test]
+    fn signed_advert_reception_preserves_direct_evidence_and_rejects_spoofs() {
+        let key = Ed25519KeyPair::from_seed_unchecked(&[42; 32]).unwrap();
+        let mut direct = Repeater::from_raw(&advert(&key, 1, 0x80)).unwrap();
+        assert_eq!(direct.direct_reception.as_ref().unwrap().hops, 0);
+        assert_eq!(direct.direct_reception.as_ref().unwrap().snr_quarters, 47);
+        assert_eq!(direct.direct_reception.as_ref().unwrap().rssi_dbm, -90);
+        let relay = Repeater::from_raw(&advert(&key, 0, 0x82)).unwrap();
+        assert_eq!(relay.relayed_reception.as_ref().unwrap().hops, 2);
+        assert!(relay.direct_reception.is_none());
+        direct.merge(relay);
+        assert!(direct.direct_reception.is_some());
+        assert!(direct.relayed_reception.is_some());
+        let routed = Repeater::from_raw(&advert(&key, 2, 0)).unwrap();
+        assert!(routed.direct_reception.is_none());
+        assert!(routed.relayed_reception.is_none());
+        let mut contact = direct.clone();
+        contact.direct_reception = None;
+        contact.relayed_reception = None;
+        contact.last_heard_at = None;
+        direct.merge(contact);
+        assert!(direct.direct_reception.is_some());
+        let mut corrupt = advert(&key, 1, 0);
+        *corrupt.last_mut().unwrap() ^= 1;
+        assert!(Repeater::from_raw(&corrupt).is_none());
+        let valid = advert(&key, 1, 0x82);
+        for end in 0..valid.len() - 4 {
+            assert!(Repeater::from_raw(&valid[..end]).is_none());
+        }
+        let mut old = serde_json::to_value(&direct).unwrap();
+        for field in ["last_heard_at", "direct_reception", "relayed_reception"] {
+            old.as_object_mut().unwrap().remove(field);
+        }
+        let old: Repeater = serde_json::from_value(old).unwrap();
+        assert!(old.direct_reception.is_none());
+        let mut newer = direct.clone();
+        newer.advertised_at = 999;
+        let mut older = direct.clone();
+        older.advertised_at = 1;
+        older.direct_reception.as_mut().unwrap().received_at += 10;
+        newer.merge(older.clone());
+        assert_eq!(newer.advertised_at, 999);
+        assert_eq!(newer.direct_reception, older.direct_reception);
     }
 }

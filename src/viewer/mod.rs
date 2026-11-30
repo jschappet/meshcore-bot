@@ -85,7 +85,14 @@ pub fn start(
 fn configure(cfg: &mut web::ServiceConfig) {
     cfg.service(web::resource("/").route(web::get().to(dashboard)))
         .service(web::resource("/repeaters/map").route(web::get().to(repeater_map)))
+        .service(web::resource("/reception.js").route(web::get().to(reception_script)))
         .service(api_scope("/api"));
+}
+
+async fn reception_script() -> HttpResponse {
+    HttpResponse::Ok()
+        .content_type("text/javascript; charset=utf-8")
+        .body(include_str!("reception.js"))
 }
 
 async fn repeater_map() -> HttpResponse {

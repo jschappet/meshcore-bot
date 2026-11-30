@@ -55,9 +55,11 @@ th, .hint, #updated, #error { font-size: .9rem; color: var(--muted); }
 <section aria-labelledby="repeater-heading">
 <h2 id="repeater-heading">Repeater stats</h2>
 <p><a href="/repeaters/map">View repeater map</a></p>
+<label>Reception (last 24 hours) <select id="reception-filter"><option value="all">All repeaters</option><option value="direct">Heard directly</option><option value="relayed">Heard via repeaters</option><option value="unknown">Unknown / no recent evidence</option></select></label>
+<p class="hint">Direct means a zero-hop flood advert heard by this bot, not confirmed two-way reachability. Signal values below are from the last direct reception.</p>
 <p id="repeater-summary" class="hint">Waiting for a radio contact snapshot. Send rp stats by admin DM to refresh.</p>
 <div class="scroll"><table>
-<thead><tr><th>Name</th><th>Prefix</th><th>Last advert</th><th>Location</th></tr></thead>
+<thead><tr><th>Name</th><th>Prefix</th><th>Reception (24h)</th><th>Last heard locally</th><th>Last heard directly</th><th>Direct RSSI / SNR</th><th>Last advert</th><th>Location</th></tr></thead>
 <tbody id="repeater-rows"></tbody>
 </table></div>
 </section>
@@ -83,6 +85,7 @@ th, .hint, #updated, #error { font-size: .9rem; color: var(--muted); }
   </div>
 </section>
 </main>
+<script src="/reception.js"></script>
 <script>
 'use strict';
 const ui = id => document.getElementById(id);
@@ -239,13 +242,19 @@ async function refresh() {
     try {
         const [health, runs, repeaters] = await Promise.all([read('/api/health'), read('/api/probes'), read('/api/repeaters'), refreshChannels(), refreshVerifications()]);
         if (repeaters.updated_at) {
-            ui('repeater-summary').textContent = `${repeaters.total} repeaters · ${repeaters.active_24h} heard in 24h · ${repeaters.active_7d} in 7d · ${repeaters.stale} stale · ${repeaters.unknown_last_heard} unknown · ${repeaters.with_location} with location · ${repeaters.colliding_prefixes} colliding prefixes. Snapshot ${new Date(repeaters.updated_at).toLocaleString()}. Send rp stats to refresh.`;
+            ui('repeater-summary').textContent = `${repeaters.total} repeaters · ${repeaters.active_24h} advertised in 24h · ${repeaters.active_7d} in 7d · ${repeaters.stale} stale · ${repeaters.unknown_last_heard} unknown · ${repeaters.with_location} with location · ${repeaters.colliding_prefixes} colliding prefixes. Snapshot ${new Date(repeaters.updated_at).toLocaleString()}. Send rp stats to refresh.`;
         }
         ui('repeater-rows').replaceChildren();
         for (const repeater of repeaters.repeaters) {
+            const reception = repeaterReception.classify(repeater);
+            if (ui('reception-filter').value !== 'all' && ui('reception-filter').value !== reception) continue;
             const row = ui('repeater-rows').insertRow();
             cell(row, repeater.name || '(unnamed)');
             cell(row, repeater.prefix.toString(16).padStart(2, '0').toUpperCase());
+            cell(row, repeaterReception.labels[reception]);
+            cell(row, repeaterReception.time(repeater.last_heard_at));
+            cell(row, repeaterReception.time(repeater.direct_reception?.received_at));
+            cell(row, repeaterReception.signal(repeater));
             cell(row, repeater.advertised_at ? new Date(repeater.advertised_at * 1000).toLocaleString() : 'Unknown');
             cell(row, repeater.location ? repeater.location.map(value => (value / 1000000).toFixed(4)).join(', ') : 'Unknown');
         }
@@ -266,6 +275,7 @@ async function refresh() {
 }
 
 ui('refresh').addEventListener('click', refresh);
+ui('reception-filter').addEventListener('change',refresh);
 refresh();
 setInterval(refresh, 5000);
 </script>
