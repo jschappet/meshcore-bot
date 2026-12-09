@@ -289,7 +289,7 @@ pause or resume the display. It refreshes every five seconds and shows the
 received time, text, SNR when available, and route or hop count.
 
 The bot retains the latest 1,000 channel messages in memory across reconnects.
-The API returns up to 300 newest messages with
+The API returns up to 1,000 newest channel messages with
 `GET /api/channels?channel=0`; omit the query to view all slots. History resets
 on process restart. Messages drained from the radio's startup backlog appear
 with the time the bot retrieved them. DMs are excluded from this view.
@@ -543,3 +543,17 @@ observations are retained separately, survive contact refreshes, and persist
 across restarts when `--contacts-file` is enabled. Existing contact files load
 without migration; new reception evidence accumulates as adverts arrive.
 These observations establish reception, not guaranteed two-way reachability.
+
+### Direct Messages tab
+
+The dashboard shows incoming DMs with time received, sender key prefix,
+message text, SNR, and route. Expand sender identity to see a full key when
+the current contact snapshot has one match. Pause freezes the displayed list.
+Up to 1,000 DMs are held in memory; the API and view show the newest 300.
+History resets on restart. The read-only API is `GET /api/direct-messages`.
+The viewer has no login, so anyone who can reach it can read these DMs,
+including verification messages.
+
+The Channels tab has a **Clear all channels** button. It clears retained
+channel messages on the bot for all viewers. The bot keeps the newest 1,000
+channel messages across all slots, removing the oldest when new ones arrive.

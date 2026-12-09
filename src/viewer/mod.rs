@@ -106,6 +106,7 @@ fn api_scope(path: &'static str) -> Scope {
         .route("/health", web::get().to(health))
         .service(probe_scope())
         .service(channels::scope())
+        .service(channels::direct_scope())
         .service(web::scope("/verifications").route("", web::get().to(verifications)))
         .service(web::scope("/repeaters").route("", web::get().to(repeater_stats)))
 }

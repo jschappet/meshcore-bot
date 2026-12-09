@@ -42,6 +42,7 @@ th, .hint, #updated, #error { font-size: .9rem; color: var(--muted); }
 <nav class="tabs" role="tablist" aria-label="Viewer sections">
 <button id="tab-verification" role="tab" aria-controls="panel-verification" aria-selected="true" tabindex="0" type="button">Verification</button>
 <button id="tab-channels" role="tab" aria-controls="panel-channels" aria-selected="false" tabindex="-1" type="button">Channels</button>
+<button id="tab-dms" role="tab" aria-controls="panel-dms" aria-selected="false" tabindex="-1" type="button">Direct Messages</button>
 <button id="tab-repeaters" role="tab" aria-controls="panel-repeaters" aria-selected="false" tabindex="-1" type="button">Repeaters</button>
 <button id="tab-probes" role="tab" aria-controls="panel-probes" aria-selected="false" tabindex="-1" type="button">Probe Runs</button>
 </nav>
@@ -61,13 +62,24 @@ th, .hint, #updated, #error { font-size: .9rem; color: var(--muted); }
 </div>
 <div id="panel-channels" role="tabpanel" aria-labelledby="tab-channels" tabindex="0" hidden>
 <section aria-labelledby="channel-heading">
-<div class="heading"><h2 id="channel-heading">Channel messages</h2><button type="button" id="channel-pause" aria-pressed="false">Pause</button></div>
+<div class="heading"><h2 id="channel-heading">Channel messages</h2><div><button type="button" id="channel-pause" aria-pressed="false">Pause</button> <button type="button" id="channel-clear">Clear all channels</button></div></div>
 <label for="channel-filter">Channel</label>
 <select id="channel-filter"><option value="">All channels</option></select>
 <p id="channel-empty" class="hint">Waiting for channel messages.</p>
 <div class="scroll"><table>
 <thead><tr><th>Received</th><th>Channel</th><th>Message</th><th>Sender keys</th><th>SNR</th><th>Route</th></tr></thead>
 <tbody id="channel-rows"></tbody>
+</table></div>
+</section>
+</div>
+<div id="panel-dms" role="tabpanel" aria-labelledby="tab-dms" tabindex="0" hidden>
+<section aria-labelledby="dm-heading">
+<div class="heading"><h2 id="dm-heading">Direct Messages</h2><button id="dm-pause" type="button" aria-pressed="false">Pause</button></div>
+<p class="hint">Incoming DMs received by this bot. Anyone with access to this viewer can read them.</p>
+<p id="dm-empty" class="hint">Waiting for direct messages.</p>
+<div class="scroll"><table>
+<thead><tr><th>Received</th><th>Sender</th><th>Message</th><th>SNR</th><th>Route</th></tr></thead>
+<tbody id="dm-rows"></tbody>
 </table></div>
 </section>
 </div>
@@ -150,6 +162,45 @@ let selected = null;
 let refreshing = false;
 let detailRequest = 0;
 let channelsPaused = false;
+let channelVersion = 0;
+let dmsPaused = false;
+async function refreshDirectMessages() {
+    if (dmsPaused) return;
+    const data = await read('/api/direct-messages');
+    if (dmsPaused) return;
+    ui('dm-empty').hidden = data.messages.length !== 0;
+    ui('dm-rows').replaceChildren();
+    for (const message of data.messages) {
+        const row = ui('dm-rows').insertRow();
+        cell(row, new Date(message.received_at).toLocaleString());
+        const sender = row.insertCell();
+        sender.textContent = message.contacts.length === 1 ?
+            message.contacts[0].name : message.sender_prefix;
+        const details = document.createElement('details');
+        const summary = document.createElement('summary');
+        summary.textContent = 'Sender identity';
+        details.append(summary);
+        const key = document.createElement('code');
+        key.textContent = message.contacts.length === 1 ?
+            message.contacts[0].public_key :
+            `Prefix ${message.sender_prefix} · ${message.contacts.length} contact matches`;
+        details.append(key);
+        sender.append(details);
+        const text = row.insertCell();
+        text.textContent = message.text;
+        text.style.whiteSpace = 'pre-wrap';
+        text.style.minWidth = '16rem';
+        text.style.overflowWrap = 'anywhere';
+        cell(row, signal(message.snr_db, 'dB'));
+        cell(row, message.route);
+    }
+}
+ui('dm-pause').addEventListener('click', () => {
+    dmsPaused = !dmsPaused;
+    ui('dm-pause').textContent = dmsPaused ? 'Resume' : 'Pause';
+    ui('dm-pause').setAttribute('aria-pressed', dmsPaused);
+    if (!dmsPaused) refresh();
+});
 
 async function refreshVerifications() {
     const data = await read('/api/verifications');
@@ -169,10 +220,11 @@ async function refreshVerifications() {
 
 async function refreshChannels() {
     if (channelsPaused) return;
+    const version = channelVersion;
     const selected = ui('channel-filter').value;
     const query = selected === '' ? '' : `?channel=${selected}`;
     const data = await read('/api/channels' + query);
-    if (channelsPaused || ui('channel-filter').value !== selected) return;
+    if (channelsPaused || version !== channelVersion || ui('channel-filter').value !== selected) return;
     const options = ui('channel-filter');
     for (const channel of data.channels) {
         if (![...options.options].some(option => option.value === String(channel))) {
@@ -213,6 +265,23 @@ async function refreshChannels() {
     }
 }
 ui('channel-filter').addEventListener('change', () => refresh());
+ui('channel-clear').addEventListener('click', async () => {
+    const button = ui('channel-clear');
+    button.disabled = true;
+    channelVersion++;
+    try {
+        const response = await fetch('/api/channels', {method: 'DELETE'});
+        if (!response.ok) throw new Error(`HTTP ${response.status}`);
+        channelVersion++;
+        ui('channel-rows').replaceChildren();
+        ui('channel-empty').hidden = false;
+    } catch {
+        ui('error').textContent = 'Could not clear channel messages. Try again.';
+        ui('error').hidden = false;
+    } finally {
+        button.disabled = false;
+    }
+});
 ui('channel-pause').addEventListener('click', () => {
     channelsPaused = !channelsPaused;
     ui('channel-pause').textContent = channelsPaused ? 'Resume' : 'Pause';
@@ -295,7 +364,7 @@ async function refresh() {
     refreshing = true;
     ui('refresh').disabled = true;
     try {
-        const [health, runs, repeaters] = await Promise.all([read('/api/health'), read('/api/probes'), read('/api/repeaters'), refreshChannels(), refreshVerifications()]);
+        const [health, runs, repeaters] = await Promise.all([read('/api/health'), read('/api/probes'), read('/api/repeaters'), refreshChannels(), refreshVerifications(), refreshDirectMessages()]);
         if (repeaters.updated_at) {
             ui('repeater-summary').textContent = `${repeaters.total} repeaters · ${repeaters.active_24h} advertised in 24h · ${repeaters.active_7d} in 7d · ${repeaters.stale} stale · ${repeaters.unknown_last_heard} unknown · ${repeaters.with_location} with location · ${repeaters.colliding_prefixes} colliding prefixes. Snapshot ${new Date(repeaters.updated_at).toLocaleString()}. Send rp stats to refresh.`;
         }

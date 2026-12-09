@@ -17,9 +17,19 @@ struct ChannelMessage {
     route: String,
 }
 
+#[derive(Clone, Serialize)]
+struct DirectMessage {
+    sender_prefix: String,
+    received_at: String,
+    text: String,
+    snr_db: Option<f32>,
+    route: String,
+}
+
 #[derive(Default)]
 pub struct Channels {
     messages: VecDeque<ChannelMessage>,
+    direct_messages: VecDeque<DirectMessage>,
     names: BTreeMap<u8, String>,
     senders: BTreeMap<String, Vec<String>>,
 }
@@ -58,6 +68,18 @@ impl Channels {
 
     pub fn observe(&mut self, message: &Message<'_>) {
         let Route::Channel(channel) = message.route else {
+            if let Route::Direct(prefix) = message.route {
+                if self.direct_messages.len() == CAPACITY {
+                    self.direct_messages.pop_front();
+                }
+                self.direct_messages.push_back(DirectMessage {
+                    sender_prefix: crate::diagnostics::hex(&prefix),
+                    received_at: chrono::Utc::now().to_rfc3339(),
+                    text: message.text.to_owned(),
+                    snr_db: message.snr_db,
+                    route: crate::route_label(message.path_len),
+                });
+            }
             return;
         };
         if self.messages.len() == CAPACITY {
@@ -75,7 +97,45 @@ impl Channels {
 }
 
 pub fn scope() -> Scope {
-    web::scope("/channels").route("", web::get().to(messages))
+    web::scope("/channels")
+        .route("", web::get().to(messages))
+        .route("", web::delete().to(clear_messages))
+}
+
+async fn clear_messages(state: web::Data<super::ViewerState>) -> HttpResponse {
+    state.channels.lock().unwrap().messages.clear();
+    HttpResponse::NoContent().finish()
+}
+
+pub fn direct_scope() -> Scope {
+    web::scope("/direct-messages").route("", web::get().to(direct_messages))
+}
+
+async fn direct_messages(state: web::Data<super::ViewerState>) -> HttpResponse {
+    let channels = state.channels.lock().unwrap();
+    let rows: Vec<_> = channels
+        .direct_messages
+        .iter()
+        .rev()
+        .take(300)
+        .map(|message| {
+            let candidates: Vec<_> = channels
+                .senders
+                .iter()
+                .flat_map(|(name, keys)| {
+                    keys.iter()
+                        .filter(|key| key.starts_with(&message.sender_prefix))
+                        .map(move |key| serde_json::json!({"name":name,"public_key":key}))
+                })
+                .collect();
+            serde_json::json!({
+                "sender_prefix":message.sender_prefix,"contacts":candidates,
+                "received_at":message.received_at,"text":message.text,
+                "snr_db":message.snr_db,"route":message.route,
+            })
+        })
+        .collect();
+    HttpResponse::Ok().json(serde_json::json!({"messages":rows}))
 }
 
 #[derive(Deserialize)]
@@ -99,7 +159,7 @@ async fn messages(state: web::Data<super::ViewerState>, query: web::Query<Query>
                 .channel
                 .is_none_or(|channel| channel == message.channel)
         })
-        .take(300)
+        .take(CAPACITY)
         .cloned()
         .collect();
     let messages: Vec<_> = messages
@@ -162,7 +222,7 @@ mod tests {
         let app = test::init_service(
             App::new()
                 .app_data(state)
-                .service(web::scope("/api").service(scope())),
+                .service(web::scope("/api").service(scope()).service(direct_scope())),
         )
         .await;
         let body: serde_json::Value = test::call_and_read_body_json(
@@ -175,10 +235,43 @@ mod tests {
         assert_eq!(body["channels"], serde_json::json!([3, 4]));
         assert_eq!(body["messages"].as_array().unwrap().len(), 1);
         assert_eq!(body["messages"][0]["text"], "Node: hello");
+        let direct: serde_json::Value = test::call_and_read_body_json(
+            &app,
+            test::TestRequest::get()
+                .uri("/api/direct-messages")
+                .to_request(),
+        )
+        .await;
+        assert_eq!(direct["messages"][0]["text"], "private");
+        assert_eq!(direct["messages"].as_array().unwrap().len(), 1);
+        assert_eq!(direct["messages"][0]["sender_prefix"], "313233343536");
+
         assert_eq!(body["messages"][0]["channel_name"], "#antenna");
         assert_eq!(
             body["messages"][0]["sender_key_candidates"][0],
             "AB".repeat(32)
         );
+        let cleared = test::call_service(
+            &app,
+            test::TestRequest::delete()
+                .uri("/api/channels")
+                .to_request(),
+        )
+        .await;
+        assert_eq!(cleared.status(), actix_web::http::StatusCode::NO_CONTENT);
+        let empty: serde_json::Value = test::call_and_read_body_json(
+            &app,
+            test::TestRequest::get().uri("/api/channels").to_request(),
+        )
+        .await;
+        assert!(empty["messages"].as_array().unwrap().is_empty());
+        let direct: serde_json::Value = test::call_and_read_body_json(
+            &app,
+            test::TestRequest::get()
+                .uri("/api/direct-messages")
+                .to_request(),
+        )
+        .await;
+        assert_eq!(direct["messages"].as_array().unwrap().len(), 1);
     }
 }

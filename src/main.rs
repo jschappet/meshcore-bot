@@ -386,6 +386,8 @@ impl<T: Read + Write> Radio<T> {
                                 channels.lock().unwrap().set_contacts(&contacts);
                             }
                         }
+                    }
+                    if let Some(channels) = &self.channels {
                         channels.lock().unwrap().observe(&message);
                     }
                     debug!(
