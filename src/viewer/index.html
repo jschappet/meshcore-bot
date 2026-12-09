@@ -99,11 +99,11 @@ th, .hint, #updated, #error { font-size: .9rem; color: var(--muted); }
 <section aria-labelledby="repeater-heading">
 <h2 id="repeater-heading">Repeater stats</h2>
 <p><a href="/repeaters/map">View repeater map</a></p>
-<label>Reception (last 24 hours) <select id="reception-filter"><option value="all">All repeaters</option><option value="direct">Heard directly</option><option value="relayed">Heard via repeaters</option><option value="unknown">Unknown / no recent evidence</option></select></label>
-<p class="hint">Direct means a zero-hop flood advert heard by this bot, not confirmed two-way reachability. Signal values below are from the last direct reception.</p>
+<label>Reception (last 24 hours) <select id="reception-filter"><option value="all">All repeaters</option><option value="direct">Direct / one hop</option><option value="relayed">Heard via repeaters</option><option value="unknown">Unknown / no recent evidence</option></select></label>
+<p class="hint">Direct / one hop includes zero- and one-hop advert paths. A one-hop advert can be relayed; signal is measured at the bot from the final transmitter. Two-way reachability requires a reply.</p>
 <p id="repeater-summary" class="hint">Waiting for a radio contact snapshot. Send rp stats by admin DM to refresh.</p>
 <div class="scroll"><table>
-<thead><tr><th>Name</th><th>Prefix</th><th>Reception (24h)</th><th>Last heard locally</th><th>Last heard directly</th><th>Direct RSSI / SNR</th><th>Last advert</th><th>Location</th></tr></thead>
+<thead><tr><th>Name</th><th>Prefix</th><th>Reception (24h)</th><th>Last heard locally</th><th>Last direct / one hop</th><th>Direct / one-hop RSSI / SNR</th><th>Last advert</th><th>Location</th></tr></thead>
 <tbody id="repeater-rows"></tbody>
 </table></div>
 </section>
@@ -439,7 +439,7 @@ async function refresh() {
             cell(row, repeater.prefix.toString(16).padStart(2, '0').toUpperCase());
             cell(row, repeaterReception.labels[reception]);
             cell(row, repeaterReception.time(repeater.last_heard_at));
-            cell(row, repeaterReception.time(repeater.direct_reception?.received_at));
+            cell(row, repeaterReception.time(repeaterReception.nearby(repeater)?.received_at));
             cell(row, repeaterReception.signal(repeater));
             cell(row, repeater.advertised_at ? new Date(repeater.advertised_at * 1000).toLocaleString() : 'Unknown');
             cell(row, repeater.location ? repeater.location.map(value => (value / 1000000).toFixed(4)).join(', ') : 'Unknown');

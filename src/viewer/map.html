@@ -26,7 +26,7 @@ button, input, select { font:inherit; padding:.4rem .65rem; }
 <div class="controls">
 <label>Search <input id="search" type="search" placeholder="Name or prefix"></label>
 <label><input id="tracked" type="checkbox"> Tracked repeaters only</label>
-<label>Reception (last 24 hours) <select id="reception-filter"><option value="all">All repeaters</option><option value="direct">Heard directly</option><option value="relayed">Heard via repeaters</option><option value="unknown">Unknown / no recent evidence</option></select></label>
+<label>Reception (last 24 hours) <select id="reception-filter"><option value="all">All repeaters</option><option value="direct">Direct / one hop</option><option value="relayed">Heard via repeaters</option><option value="unknown">Unknown / no recent evidence</option></select></label>
 <button id="fit" type="button">Fit repeaters</button>
 <button id="refresh" type="button">Refresh</button>
 </div>
@@ -91,8 +91,8 @@ Prefix ${prefix}
 ${coordinates.map(value=>value.toFixed(5)).join(', ')}
 ${repeaterReception.labels[reception]} (last 24h)
 Last heard locally ${repeaterReception.time(repeater.last_heard_at)}
-Last heard directly ${repeaterReception.time(repeater.direct_reception?.received_at)}
-Direct RSSI / SNR ${repeaterReception.signal(repeater)}
+Last direct / one hop ${repeaterReception.time(repeaterReception.nearby(repeater)?.received_at)}
+Direct / one-hop RSSI / SNR ${repeaterReception.signal(repeater)}
 Advert time ${last}
 ${tracked ? 'Tracked repeater' : 'Repeater'}`;
         const marker = L.circleMarker(coordinates, {

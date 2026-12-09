@@ -571,3 +571,9 @@ shows radio acceptance or rejection. Acceptance does not confirm remote
 delivery. Requests with an uncertain outcome are not automatically resent.
 The web send queue is in memory and resets when the process restarts.
 Anyone with access to the viewer can initiate these sends.
+
+The repeater list and map group recent zero- and one-hop advert receptions
+under **Direct / one hop**. Higher-hop receptions are grouped as relayed.
+The signal display includes the raw advert hop count. One-hop adverts may
+have been relayed; the bot measures signal from the final transmitter.
+This display grouping does not change the zero-hop neighbor metrics.
