@@ -1,4 +1,5 @@
 pub mod channels;
+pub mod send;
 use crate::probes::Probes;
 use actix_web::{middleware, web, App, HttpResponse, HttpServer, Scope};
 use serde::Serialize;
@@ -16,6 +17,7 @@ pub enum RadioStatus {
 }
 
 pub struct ViewerState {
+    pub outbox: Arc<Mutex<send::Outbox>>,
     verification: Option<crate::skagit::Verification>,
     pub channels: Arc<Mutex<channels::Channels>>,
     radio: Mutex<RadioStatus>,
@@ -42,6 +44,7 @@ pub fn start(
     repeaters: Arc<Mutex<crate::diagnostics::RepeaterStats>>,
     channels: Arc<Mutex<channels::Channels>>,
     verification: Option<crate::skagit::Verification>,
+    outbox: Arc<Mutex<send::Outbox>>,
 ) -> io::Result<web::Data<ViewerState>> {
     let listener = TcpListener::bind(address).map_err(|error| {
         io::Error::new(
@@ -50,6 +53,7 @@ pub fn start(
         )
     })?;
     let state = web::Data::new(ViewerState {
+        outbox,
         radio: Mutex::new(RadioStatus::Connecting),
         started: Instant::now(),
         probes,
@@ -106,6 +110,7 @@ fn api_scope(path: &'static str) -> Scope {
         .route("/health", web::get().to(health))
         .service(probe_scope())
         .service(channels::scope())
+        .service(send::scope())
         .service(channels::direct_scope())
         .service(web::scope("/verifications").route("", web::get().to(verifications)))
         .service(web::scope("/repeaters").route("", web::get().to(repeater_stats)))
@@ -172,6 +177,7 @@ mod tests {
     #[actix_web::test]
     async fn serves_health_and_current_probe_data_under_api_scope() {
         let state = web::Data::new(ViewerState {
+            outbox: Arc::default(),
             verification: None,
             channels: Arc::default(),
             radio: Mutex::new(RadioStatus::Connecting),

@@ -119,6 +119,7 @@ struct Radio<T> {
     contact_store: Option<std::rc::Rc<std::cell::RefCell<contacts::Contacts>>>,
     welcome: Option<(welcome::Config, welcome::Welcome)>,
     verification: Option<(skagit::Config, skagit::Verification)>,
+    web_outbox: Option<std::sync::Arc<std::sync::Mutex<viewer::send::Outbox>>>,
     viewer_contacts_at: Option<Instant>,
     channels: Option<std::sync::Arc<std::sync::Mutex<viewer::channels::Channels>>>,
     observations: Observations,
@@ -139,6 +140,7 @@ impl<T: Read + Write> Radio<T> {
             contact_store: None,
             welcome: None,
             verification: None,
+            web_outbox: None,
             viewer_contacts_at: None,
             channels: None,
             observations: Observations::default(),
@@ -304,6 +306,21 @@ impl<T: Read + Write> Radio<T> {
         automation: &mut Automation,
     ) -> io::Result<()> {
         self.finish_diagnostics()?;
+        if let Some(outbox) = self.web_outbox.clone() {
+            let next = outbox.lock().unwrap().take();
+            if let Some((id, request)) = next {
+                let result = self.send_from_viewer(request);
+                let status = match &result {
+                    Ok(true) => "Accepted by radio".into(),
+                    Ok(false) => {
+                        "Rejected: destination unavailable or radio refused message".into()
+                    }
+                    Err(_) => "Outcome unknown; check radio before sending again".into(),
+                };
+                outbox.lock().unwrap().finish(id, status);
+                result?;
+            }
+        }
         if !automation.channels_paused {
             if let Some((_, welcome)) = self.welcome.clone() {
                 if let Some((id, slot, text)) = welcome.reply()? {
@@ -662,6 +679,38 @@ impl<T: Read + Write> Radio<T> {
                 Ok(reply)
             }
         }
+    }
+
+    fn send_from_viewer(&mut self, request: viewer::send::Request) -> io::Result<bool> {
+        let route = if let Some(channel) = request.channel {
+            if self.channel_details(channel)?.is_none() {
+                return Ok(false);
+            }
+            Route::Channel(channel)
+        } else {
+            let Some(key) = request.public_key else {
+                return Ok(false);
+            };
+            let mut bytes = [0; 32];
+            for (index, byte) in bytes.iter_mut().enumerate() {
+                let Ok(value) = u8::from_str_radix(&key[index * 2..index * 2 + 2], 16) else {
+                    return Ok(false);
+                };
+                *byte = value;
+            }
+            let Some(contacts) = self.read_contacts()? else {
+                return Ok(false);
+            };
+            let mut matches = contacts
+                .iter()
+                .filter_map(|frame| frame.get(1..33))
+                .filter(|candidate| candidate.starts_with(&bytes[..6]));
+            if matches.next() != Some(bytes.as_slice()) || matches.next().is_some() {
+                return Ok(false);
+            }
+            Route::Direct(bytes[..6].try_into().unwrap())
+        };
+        self.reply(&route, &request.text)
     }
 
     fn load_channel_key(&mut self, route: &Route) -> io::Result<()> {
@@ -1024,6 +1073,7 @@ fn run_sessions<T: Read + Write>(
             .unwrap()
             .set_contacts(store.borrow().radio_contacts());
     }
+    let web_outbox = std::sync::Arc::new(std::sync::Mutex::new(viewer::send::Outbox::default()));
     let viewer = options
         .web_address
         .map(|address| {
@@ -1033,6 +1083,7 @@ fn run_sessions<T: Read + Write>(
                 repeater_stats.clone(),
                 std::sync::Arc::clone(&channels),
                 verification.as_ref().map(|(_, queue)| queue.clone()),
+                web_outbox.clone(),
             )
         })
         .transpose()?;
@@ -1056,6 +1107,7 @@ fn run_sessions<T: Read + Write>(
         radio.verification = verification.clone();
         radio.metrics = metrics.clone();
         radio.channels = viewer.as_ref().map(|_| channels.clone());
+        radio.web_outbox = viewer.as_ref().map(|_| web_outbox.clone());
         radio.repeater_stats = Some(repeater_stats.clone());
         radio.contact_store = contact_store.clone();
         if contact_store.is_some() {

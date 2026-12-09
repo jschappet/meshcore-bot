@@ -557,3 +557,17 @@ including verification messages.
 The Channels tab has a **Clear all channels** button. It clears retained
 channel messages on the bot for all viewers. The bot keeps the newest 1,000
 channel messages across all slots, removing the oldest when new ones arrive.
+
+### Sending from the viewer
+
+Use the compose form in Channels to send to a radio channel slot, or the form
+in Direct Messages to send to a full recipient public key. Incoming DMs with
+one matching contact have a Reply button. Messages support up to 100 UTF-8
+bytes. The destination must exist on the radio; DMs require a unique prefix
+match to the supplied full key in the live radio contacts.
+
+Requests are queued through the bot's single radio command path. The viewer
+shows radio acceptance or rejection. Acceptance does not confirm remote
+delivery. Requests with an uncertain outcome are not automatically resent.
+The web send queue is in memory and resets when the process restarts.
+Anyone with access to the viewer can initiate these sends.

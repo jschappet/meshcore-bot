@@ -63,6 +63,12 @@ th, .hint, #updated, #error { font-size: .9rem; color: var(--muted); }
 <div id="panel-channels" role="tabpanel" aria-labelledby="tab-channels" tabindex="0" hidden>
 <section aria-labelledby="channel-heading">
 <div class="heading"><h2 id="channel-heading">Channel messages</h2><div><button type="button" id="channel-pause" aria-pressed="false">Pause</button> <button type="button" id="channel-clear">Clear all channels</button></div></div>
+<form id="channel-compose">
+<label>Send to channel slot <input id="send-channel" type="number" min="0" max="255" required style="width:5rem" list="send-channel-names"><datalist id="send-channel-names"></datalist></label>
+<label>Message <textarea id="channel-text" rows="2" required maxlength="100"></textarea></label>
+<button type="submit">Send to channel</button>
+<p id="channel-send-status" role="status"></p>
+</form>
 <label for="channel-filter">Channel</label>
 <select id="channel-filter"><option value="">All channels</option></select>
 <p id="channel-empty" class="hint">Waiting for channel messages.</p>
@@ -76,6 +82,12 @@ th, .hint, #updated, #error { font-size: .9rem; color: var(--muted); }
 <section aria-labelledby="dm-heading">
 <div class="heading"><h2 id="dm-heading">Direct Messages</h2><button id="dm-pause" type="button" aria-pressed="false">Pause</button></div>
 <p class="hint">Incoming DMs received by this bot. Anyone with access to this viewer can read them.</p>
+<form id="dm-compose">
+<label>Recipient public key <input id="send-key" type="text" pattern="[0-9a-fA-F]{64}" minlength="64" maxlength="64" required placeholder="Full 64-character public key"></label>
+<label>Message <textarea id="dm-text" rows="2" required maxlength="100"></textarea></label>
+<button type="submit">Send DM</button>
+<p id="dm-send-status" role="status"></p>
+</form>
 <p id="dm-empty" class="hint">Waiting for direct messages.</p>
 <div class="scroll"><table>
 <thead><tr><th>Received</th><th>Sender</th><th>Message</th><th>SNR</th><th>Route</th></tr></thead>
@@ -164,6 +176,44 @@ let detailRequest = 0;
 let channelsPaused = false;
 let channelVersion = 0;
 let dmsPaused = false;
+function compose(formId, textId, statusId, destination) {
+    ui(formId).addEventListener('submit', async event => {
+        event.preventDefault();
+        const button = ui(formId).querySelector('button');
+        const text = ui(textId).value;
+        if (new TextEncoder().encode(text).length > 100) {
+            ui(statusId).textContent = 'Message must fit within 100 UTF-8 bytes.';
+            return;
+        }
+        button.disabled = true;
+        ui(statusId).textContent = 'Submitting…';
+        try {
+            const response = await fetch('/api/send', {
+                method:'POST', headers:{'Content-Type':'application/json'},
+                body:JSON.stringify({...destination(), text})
+            });
+            if (!response.ok) throw new Error(await response.text());
+            const {id} = await response.json();
+            ui(statusId).textContent = 'Queued for radio…';
+            for (let attempt = 0; attempt < 60; attempt++) {
+                await new Promise(resolve => setTimeout(resolve,1000));
+                const result = await read(`/api/send/${id}`);
+                ui(statusId).textContent = result.status;
+                if (!['Queued','Sending'].includes(result.status)) {
+                    if (result.status === 'Accepted by radio' && ui(textId).value === text) ui(textId).value = '';
+                    return;
+                }
+            }
+            ui(statusId).textContent = 'Still awaiting radio status. Check before sending again.';
+        } catch (error) {
+            ui(statusId).textContent = `Send status unavailable: ${error.message}. Check before sending again.`;
+        } finally {
+            button.disabled = false;
+        }
+    });
+}
+compose('channel-compose','channel-text','channel-send-status',()=>({channel:Number(ui('send-channel').value)}));
+compose('dm-compose','dm-text','dm-send-status',()=>({public_key:ui('send-key').value.trim()}));
 async function refreshDirectMessages() {
     if (dmsPaused) return;
     const data = await read('/api/direct-messages');
@@ -186,6 +236,16 @@ async function refreshDirectMessages() {
             `Prefix ${message.sender_prefix} · ${message.contacts.length} contact matches`;
         details.append(key);
         sender.append(details);
+        if (message.contacts.length === 1) {
+            const reply = document.createElement('button');
+            reply.type = 'button';
+            reply.textContent = 'Reply';
+            reply.addEventListener('click', () => {
+                ui('send-key').value = message.contacts[0].public_key;
+                ui('dm-text').focus();
+            });
+            sender.append(reply);
+        }
         const text = row.insertCell();
         text.textContent = message.text;
         text.style.whiteSpace = 'pre-wrap';
@@ -226,7 +286,9 @@ async function refreshChannels() {
     const data = await read('/api/channels' + query);
     if (channelsPaused || version !== channelVersion || ui('channel-filter').value !== selected) return;
     const options = ui('channel-filter');
+    ui('send-channel-names').replaceChildren();
     for (const channel of data.channels) {
+        ui('send-channel-names').append(new Option(data.channel_names[channel] || `Slot ${channel}`, channel));
         if (![...options.options].some(option => option.value === String(channel))) {
             options.add(new Option(data.channel_names[channel] || `Slot ${channel}`, channel));
         }
